@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>多人共享短信列表（实时同步）</title>
+    <style>
+        body { max-width: 800px; margin: 20px auto; padding: 0 20px; font-family: Arial, sans-serif; }
+        .sms-input { margin-bottom: 30px; display: flex; gap: 10px; align-items: center; }
+        #smsContent { flex: 1; padding: 12px; font-size: 16px; border: 1px solid #ddd; border-radius: 4px; }
+        #submitBtn { padding: 12px 24px; font-size: 16px; cursor: pointer; background: #008cff; color: white; border: none; border-radius: 4px; transition: background 0.3s; }
+        #submitBtn:hover { background: #0077cc; }
+        #smsList { list-style: none; padding: 0; margin: 0; }
+        .sms-item { padding: 15px; margin: 10px 0; border: 1px solid #eee; border-radius: 6px; display: flex; justify-content: space-between; align-items: flex-start; background: #f9f9f9; }
+        .sms-info { flex: 1; }
+        .sms-content { font-size: 16px; margin: 0 0 5px 0; }
+        .sms-time { font-size: 12px; color: #999; }
+        .delete-btn { color: #ff4d4f; border: none; background: none; cursor: pointer; padding: 5px 10px; font-size: 14px; transition: color 0.3s; }
+        .delete-btn:hover { color: #d9363e; }
+        .status { text-align: center; color: #666; font-size: 14px; margin: 10px 0; }
+    </style>
+</head>
+<body>
+    <h2>多人共享短信列表（实时同步）</h2>
+    <div class="sms-input">
+        <input type="text" id="smsContent" placeholder="请输入短信内容，按回车或点击添加">
+        <button id="submitBtn">添加到共享列表</button>
+    </div>
+    <div class="status" id="status">正在连接实时服务器...</div>
+    <h3>共享短信列表</h3>
+    <ul id="smsList"></ul>
+
+    <!-- 引入LeanCloud 存储SDK + 实时通信SDK -->
+    <script src="https://cdn.jsdelivr.net/npm/leancloud-storage@4.15.0/dist/av-min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/leancloud-realtime@5.0.0/dist/realtime-min.js"></script>
+    <script>
+        // 1. 初始化LeanCloud（替换成你的密钥！）
+        const APP_ID = 'VdkgSGrJ9xsb2Xb1pffLZP7i-MdYXbMMI';
+        const APP_KEY = 'Df9gTRSWjAZOGZuXONPWs4o2';
+        const SERVER_URL = 'C7aEW8JqHjHNeBkSvR36Rtq5';
+        AV.init({ appId: APP_ID, appKey: APP_KEY, serverURL: SERVER_URL });
+
+        // 2. 全局变量
+        const Realtime = AV.Realtime;
+        const TextMessage = AV.TextMessage;
+        let realtimeClient; // 实时通信客户端
+        const SmsList = AV.Object.extend('SmsList');
+        const smsListDom = document.getElementById('smsList');
+        const smsContentDom = document.getElementById('smsContent');
+        const submitBtn = document.getElementById('submitBtn');
+        const statusDom = document.getElementById('status');
+
+        // 3. 初始化实时通信连接
+        async function initRealtime() {
+            try {
+                // 创建实时客户端（随机生成临时用户ID，无需登录）
+                realtimeClient = new Realtime({ appId: APP_ID, appKey: APP_KEY, serverURL: SERVER_URL });
+                await realtimeClient.createIMClient('guest-' + Math.random().toString(36).substr(2, 8));
+                statusDom.textContent = '实时连接已建立，可实时同步短信';
+                statusDom.style.color = '#00a86b';
+
+                // 监听SmsList表的变化（新增/删除）
+                listenToSmsChanges();
+            } catch (err) {
+                statusDom.textContent = '实时连接失败，请刷新重试：' + err.message;
+                statusDom.style.color = '#ff4d4f';
+                console.error('实时连接失败：', err);
+            }
+        }
+
+        // 4. 监听短信表的新增/删除事件
+        function listenToSmsChanges() {
+            // 监听「新增短信」事件
+            AV.Object.observe(SmsList, 'created', () => {
+                renderSmsList(); // 自动重新渲染列表
+            });
+
+            // 监听「删除短信」事件
+            AV.Object.observe(SmsList, 'deleted', () => {
+                renderSmsList(); // 自动重新渲染列表
+            });
+        }
+
+        // 5. 获取并渲染所有短信
+        function renderSmsList() {
+            const query = new AV.Query('SmsList');
+            query.descending('createdAt'); // 按创建时间倒序（最新的在最前面）
+            query.find().then(smsArray => {
+                smsListDom.innerHTML = ''; // 清空列表
+
+                if (smsArray.length === 0) {
+                    smsListDom.innerHTML = '<li style="text-align:center; padding:20px; color:#999;">暂无共享短信，快来添加第一条吧～</li>';
+                    return;
+                }
+
+                // 渲染每条短信
+                smsArray.forEach(sms => {
+                    const smsId = sms.id;
+                    const content = sms.get('content');
+                    const time = sms.createdAt.toLocaleString(); // 格式化时间（含年月日时分秒）
+
+                    const li = document.createElement('li');
+                    li.className = 'sms-item';
+                    li.innerHTML = `
+                        <div class="sms-info">
+                            <p class="sms-content">${escapeHtml(content)}</p>
+                            <p class="sms-time">${time}</p>
+                        </div>
+                        <button class="delete-btn" data-id="${smsId}">删除</button>
+                    `;
+                    smsListDom.appendChild(li);
+                });
+
+                // 绑定删除事件
+                bindDeleteEvent();
+            }).catch(err => {
+                alert('加载短信失败：' + err.message);
+                console.error('加载失败：', err);
+            });
+        }
+
+        // 6. 绑定删除按钮事件
+        function bindDeleteEvent() {
+            document.querySelectorAll('.delete-btn').forEach(btn => {
+                btn.onclick = async function() {
+                    const smsId = this.getAttribute('data-id');
+                    try {
+                        const sms = AV.Object.createWithoutData('SmsList', smsId);
+                        await sms.destroy(); // 调用LeanCloud删除接口
+                        // 无需手动刷新，监听事件会自动触发renderSmsList
+                    } catch (err) {
+                        alert('删除失败：' + err.message);
+                        console.error('删除失败：', err);
+                    }
+                };
+            });
+        }
+
+        // 7. 添加短信到云数据库
+        async function addSms() {
+            const content = smsContentDom.value.trim();
+            if (!content) {
+                alert('请输入短信内容');
+                return;
+            }
+
+            try {
+                const sms = new SmsList();
+                sms.set('content', content);
+                await sms.save(); // 保存到LeanCloud
+                smsContentDom.value = ''; // 清空输入框
+                // 无需手动刷新，监听事件会自动触发renderSmsList
+            } catch (err) {
+                alert('添加失败：' + err.message);
+                console.error('添加失败：', err);
+            }
+        }
+
+        // 8. 工具函数：防止XSS攻击（转义HTML特殊字符）
+        function escapeHtml(unsafe) {
+            return unsafe
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        // 9. 绑定事件
+        submitBtn.onclick = addSms; // 点击添加按钮
+        smsContentDom.onkeydown = (e) => {
+            if (e.key === 'Enter') addSms(); // 按回车添加
+        };
+
+        // 10. 页面加载时初始化
+        window.onload = async () => {
+            await initRealtime(); // 初始化实时连接
+            renderSmsList(); // 渲染初始列表
+        };
+    </script>
+</body>
+</html>
